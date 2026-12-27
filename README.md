@@ -120,7 +120,45 @@ Health reports the configured mode, not key validity. Do not put keys in URLs, G
 
 ## Plex setup
 
-Register `http://127.0.0.1:18476/tv` under Settings → Metadata Agents → Add Provider, create an agent with CreatorMeta as primary, and select it for a test TV Shows library. For container networking see the Compose instructions above. The dashboard at `http://127.0.0.1:18476/` starts empty and fills on successful matches. The HTTP service is unauthenticated. Keep it private and do not expose it to the internet.
+Plex lists **providers** and **agents** separately. Registering a provider makes it available when creating an agent. The library's **Agent** menu shows the saved agent name.
+
+### 1. Register the provider
+
+In Plex Web, select your server and open **Settings → Metadata Agents**. Under **Metadata Providers**, click **+ Add Provider**, paste the URL below and save. If **CreatorMeta** is already listed, skip to step 2.
+
+```text
+http://127.0.0.1:18476/tv
+```
+
+This URL assumes Plex can reach the service on its own loopback interface. For separate containers, see [Docker Compose](#docker-compose). Keep the unauthenticated service private.
+
+### 2. Create the agent
+
+Scroll below **Metadata Providers** to **Metadata Agents** and click **+ Add Agent**. In the **Create Metadata Agent** dialog, enter these settings.
+
+| Field | Value |
+| --- | --- |
+| Title | CreatorMeta |
+| Primary metadata provider | CreatorMeta |
+| Additional Providers | Plex Local Media (optional, for local artwork and assets) |
+
+1. Under **Additional Providers**, select **Plex Local Media** at the bottom of the dropdown. Leave **Plex Personal Media**, **Plex Series** and **Plex NFO Series** unselected.
+2. Click the **+** button to the right of the dropdown. Confirm **Plex Local Media** appears in the list of added providers.
+3. Click **Save** and verify that **CreatorMeta** appears under **Metadata Agents**. Refresh Plex Web before reopening the library dialog.
+
+If you run both CreatorMeta and PodMeta, create a separate agent for each. Each agent should use its own provider for matching.
+
+### 3. Assign the agent to Content Creators
+
+1. Click **Add Library → TV Programmes** and name the library **Content Creators**.
+2. Under **Add folders**, select the directory containing your content creators (for example, `media-video-creator`).
+3. In **Advanced**, choose **Plex TV Series** as the scanner and **CreatorMeta** as the agent. Save the library.
+
+If **CreatorMeta** is missing from the dropdown, confirm it appears in the **Metadata Agents** list below **Metadata Providers**. Refresh Plex Web and reopen the library dialog after saving the agent.
+
+### Verify matching
+
+Scan a test series and check its episode titles and artwork in Plex. The dashboard at `http://127.0.0.1:18476/` shows cached matches. A fresh installation starts empty.
 
 For reliable identification include a bracketed YouTube video ID in the filename and, when possible, a channel or playlist ID in the series folder. Example with a synthetic video ID
 

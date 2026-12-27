@@ -50,6 +50,7 @@ def tv_name(media):
 
 
 def tv_files(media):
+    entries = []
     seasons = getattr(media, 'seasons', {}) or {}
     for season in seasons:
         episodes = seasons[season].episodes
@@ -59,7 +60,8 @@ def tv_files(media):
                 for part in getattr(item, 'parts', []) or []:
                     path = getattr(part, 'file', '') or ''
                     if path:
-                        yield season, number, path.replace('\\', '/')
+                        entries.append((season, number, path.replace('\\', '/')))
+    return entries
 
 
 def tv_identity(media):
@@ -96,8 +98,11 @@ def yt_items(endpoint, ids):
     result = yt_json('https://www.googleapis.com/youtube/v3/' + endpoint +
                      '?part=snippet&maxResults=50&id=' + ','.join(ids),
                      {'X-Goog-Api-Key':key})
-    return dict((row['id'], row['snippet']) for row in result.get('items', [])
-                if row.get('id') in ids and row.get('snippet'))
+    snippets = {}
+    for row in result.get('items', []):
+        if row.get('id') in ids and row.get('snippet'):
+            snippets[row['id']] = row['snippet']
+    return snippets
 
 
 def yt_feed(source):
