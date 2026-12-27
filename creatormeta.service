@@ -1,0 +1,25 @@
+[Unit]
+Description=CreatorMeta Plex metadata provider
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+DynamicUser=yes
+SupplementaryGroups=creatormeta-tools
+ReadWritePaths=/opt/creatormeta/tools
+Environment=CREATORMETA_TOOLS_DIR=/opt/creatormeta/tools
+StateDirectory=creatormeta
+StateDirectoryMode=0700
+Environment=CREATORMETA_YTDLP=auto
+EnvironmentFile=-/etc/creatormeta-youtube.env
+ExecStart=/usr/local/bin/creatormeta -data /var/lib/creatormeta -listen 127.0.0.1:18476
+Restart=on-failure
+RestartSec=10
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

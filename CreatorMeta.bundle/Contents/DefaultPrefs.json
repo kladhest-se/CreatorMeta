@@ -1,0 +1,9 @@
+[
+  {
+    "id": "youtube_key",
+    "type": "text",
+    "option": "hidden",
+    "label": "Optional YouTube Data API v3 key for TV Shows",
+    "default": ""
+  }
+]
