@@ -7,6 +7,10 @@ import re
 
 NAME = 'CreatorMeta Agent'
 LANGS = [Locale.Language.English, 'sv', 'de', 'fr', 'es', 'it', 'no', 'da', 'fi']
+def Start():
+    Log.Debug('CreatorMeta legacy agent initialized')
+
+
 def pref(key):
     return (Prefs[key] or '').strip()
 
