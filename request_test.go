@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 type roundTrip func(*http.Request) (*http.Response, error)
@@ -116,5 +117,87 @@ func TestSearchAndBatch(t *testing.T) {
 	})
 	if got := ask(t, s, `{"type":2,"title":"Series","includeChildren":1}`); !strings.Contains(got, "Season 2024") || !strings.Contains(got, "Season 2025") {
 		t.Fatal(got)
+	}
+}
+
+func TestCreatorFilenameFallback(t *testing.T) {
+	s, err := openService(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.youtube.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		return response("{}"), nil
+	})
+	q := `{"type":4,"grandparentTitle":"Noclip","parentIndex":1,"index":188,"filename":"Noclip/S01E188 - 2026-12-29 - Documentary [AbCdEf12345].mkv"}`
+	got := ask(t, s, q)
+	if !strings.Contains(got, "Documentary") || !strings.Contains(got, "hqdefault.jpg") || len(s.state.Updated) != 0 {
+		t.Fatal(got)
+	}
+	if got := ask(t, s, strings.Replace(q, "Documentary", "Different", 1)); !strings.Contains(got, "Documentary") {
+		t.Fatal(got)
+	}
+}
+
+func TestPartialCreatorRecovery(t *testing.T) {
+	s, err := openService(t.TempDir(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.youtube.client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case "/oembed":
+			return response(`{"title":"Early video","author_name":"Noclip"}`), nil
+		case "/youtube/v3/videos":
+			return response(`{"items":[{"id":"AbCdEf12345","snippet":{"title":"Documentary","channelTitle":"Noclip","channelId":"UCBHGZpDF2fsqPIPi0pNyuTg"}}]}`), nil
+		case "/youtube/v3/channels":
+			return response(`{"items":[{"snippet":{"title":"Noclip","description":"About","thumbnails":{"high":{"url":"https://yt3.ggpht.com/poster"}}}}]}`), nil
+		}
+		return response("{}"), nil
+	})
+	q := `{"type":4,"grandparentTitle":"Noclip","parentIndex":1,"index":188,"filename":"S01E188 - Documentary [AbCdEf12345].mkv"}`
+	ask(t, s, q)
+	s.youtube.key = "fixture"
+	ask(t, s, q)
+	if len(s.state.Shows) != 1 {
+		t.Fatal(s.state.Shows)
+	}
+	for _, show := range s.state.Shows {
+		if show.Poster == "" || show.Summary != "About" || show.Episodes[0].Title != "Documentary" {
+			t.Fatal(show)
+		}
+	}
+}
+
+func TestYearListingToPlexNumber(t *testing.T) {
+	dir := t.TempDir()
+	s, err := openService(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	show := Show{ID: "UCBHGZpDF2fsqPIPi0pNyuTg", Title: "Noclip", Episodes: []Episode{
+		{ID: "AbCdEf12345", Title: "Documentary", Date: "2025-01-02", Season: 2025, Index: 1, Thumb: "https://i.ytimg.com/vi_webp/AbCdEf12345/maxresdefault.webp"},
+		{ID: "AbCdEf12346", Title: "Other", Season: 1, Index: 83}}}
+	s.state.Updated["public/"+show.ID+"/AbCdEf12345"] = time.Now()
+	s.storeShow(show)
+	q := `{"type":4,"grandparentTitle":"Noclip","filename":"S01E190 - Documentary [AbCdEf12345].mkv","parentIndex":1,"index":190}`
+	if got := ask(t, s, strings.Replace(q, "190", "83", -1)); strings.Contains(got, "Documentary") {
+		t.Fatal(got)
+	}
+	got := ask(t, s, q)
+	for _, want := range []string{`"parentIndex":1`, `"index":190`, "hqdefault.jpg", "Documentary"} {
+		if !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
+	}
+	again, err := openService(dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := map[string]int{}
+	for _, ep := range again.state.Shows[show.ID].Episodes {
+		positions[ep.ID] = ep.Index
+	}
+	if positions["AbCdEf12345"] != 190 || positions["AbCdEf12346"] != 83 {
+		t.Fatal(positions)
 	}
 }

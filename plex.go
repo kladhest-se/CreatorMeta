@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -97,7 +98,13 @@ func build(shows map[string]Show) *catalog {
 			if v.Seconds > 0 {
 				ep["duration"] = 1000 * v.Seconds
 			}
-			picture(ep, "thumb", first(v.Thumb, "https://i.ytimg.com/vi/"+v.ID+"/hqdefault.jpg"))
+			// Use the JPEG variant for YouTube WebP thumbnails on Plex clients.
+			if u, err := url.Parse(v.Thumb); err == nil && !strings.HasSuffix(strings.ToLower(u.Path), ".webp") {
+				picture(ep, "thumb", v.Thumb)
+			}
+			if ep["thumb"] == nil {
+				picture(ep, "thumb", "https://i.ytimg.com/vi/"+v.ID+"/hqdefault.jpg")
+			}
 			c.nodes[eid] = ep
 			c.children[sid] = append(c.children[sid], ep)
 		}
@@ -173,6 +180,7 @@ func (c *catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	enc := json.NewEncoder(w)
 	path := strings.TrimPrefix(r.URL.Path, "/tv")
 	if path == "" || path == "/" {
+		log.Print("plex provider discovery")
 		enc.Encode(provider())
 		return
 	}
@@ -191,6 +199,7 @@ func (c *catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		id, action, _ := strings.Cut(strings.TrimPrefix(path, prefix), "/")
 		n := c.nodes[id]
 		if !strings.HasPrefix(path, prefix) || n == nil {
+			log.Printf("plex metadata lookup status=404 known_route=%t", strings.HasPrefix(path, prefix))
 			http.NotFound(w, r)
 			return
 		}
@@ -215,10 +224,12 @@ func (c *catalog) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		default:
+			log.Print("plex metadata unsupported action status=404")
 			http.NotFound(w, r)
 			return
 		}
 	}
+	log.Printf("plex metadata field=%s rows=%d", field, len(rows))
 	c.respond(w, rows, field, include)
 }
 func (c *catalog) respond(w http.ResponseWriter, rows []obj, field string, include bool) {

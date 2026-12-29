@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -92,6 +93,9 @@ func hints(q match) (title, source, id string) {
 	}
 	return
 }
+
+var creatorFile = regexp.MustCompile(`(?i)^S[0-9]{1,4}E[0-9]{1,6} - (?:[0-9]{4}-[0-9]{2}-[0-9]{2} - )?(.+) \[([a-z0-9_-]{11})\]\.[a-z0-9]+$`)
+
 func coords(q match, ep *Episode) {
 	if m := numbered.FindStringSubmatch(filepath.Base(strings.ReplaceAll(q.Filename, "\\", "/"))); m != nil {
 		ep.Season, _ = strconv.Atoi(m[1])
@@ -183,6 +187,29 @@ func (s *service) resolve(ctx context.Context, q match) []obj {
 	if ctx.Err() != nil {
 		return prior()
 	}
+	// A channel listing groups uploads by year before Plex supplies its own numbering.
+	if q.Type == 4 && id != "" && old.ID != "" {
+		var pos Episode
+		coords(q, &pos)
+		if pos.Season > 0 && pos.Season < 1000 && pos.Index > 0 {
+			for i, ep := range old.Episodes {
+				if ep.ID != id || ep.Season < 1900 || !strings.HasPrefix(ep.Date, strconv.Itoa(ep.Season)+"-") {
+					continue
+				}
+				updated := old
+				updated.Episodes = append([]Episode(nil), old.Episodes...)
+				updated.Episodes[i].Season, updated.Episodes[i].Index = pos.Season, pos.Index
+				// Validate the full series before replacing the cached positions.
+				if _, err := merge(Show{}, updated); err != nil {
+					log.Print("plex episode position conflict")
+					return nil
+				}
+				old = updated
+				c = s.storeShow(updated)
+				break
+			}
+		}
+	}
 	if old.ID != "" && time.Since(s.state.Updated[stamp]) < 24*time.Hour {
 		return prior()
 	}
@@ -204,6 +231,7 @@ func (s *service) resolve(ctx context.Context, q match) []obj {
 	}
 	s.misses[miss] = time.Now().Add(5 * time.Minute)
 	var show Show
+	localOnly := false
 	if id != "" {
 		v, ok := s.extractVideo(ctx, id)
 		if !ok {
@@ -223,11 +251,21 @@ func (s *service) resolve(ctx context.Context, q match) []obj {
 		if source != "" && old.ID == "" {
 			old = s.state.Shows[source]
 		}
-		if source != "" && (old.ID == "" || !ok) {
+		// Enrich incomplete matches without changing Plex's existing series ID.
+		lookup := source
+		if strings.HasPrefix(source, "yt_") && channelID.MatchString(v.Snippet.ChannelID) && norm(old.Title) == norm(v.Snippet.ChannelTitle) {
+			lookup = v.Snippet.ChannelID
+		}
+		missing := old.Poster == "" || old.Summary == ""
+		retry := ok && missing && s.youtube.key != "" && time.Since(s.state.Updated["series/"+lookup]) >= 24*time.Hour
+		if source != "" && (old.ID == "" || !ok || retry) {
 			if !ok {
 				show = s.youtube.feed(ctx, source)
 			} else {
-				show = s.youtube.series(ctx, source, false)
+				show = s.youtube.series(ctx, lookup, false)
+				if show.Poster != "" || show.Summary != "" {
+					s.state.Updated["series/"+lookup] = time.Now()
+				}
 			}
 			for _, item := range show.Episodes {
 				if item.ID == id {
@@ -239,7 +277,13 @@ func (s *service) resolve(ctx context.Context, q match) []obj {
 			show.Episodes = nil
 		}
 		if ep.ID == "" {
-			return prior()
+			// Only trust the final ID in a numbered PlayArr basename.
+			m := creatorFile.FindStringSubmatch(filepath.Base(strings.ReplaceAll(q.Filename, "\\", "/")))
+			if m == nil || m[2] != id || strings.TrimSpace(m[1]) == "" || (source == "" && title == "") || len(prior()) != 0 {
+				return prior()
+			}
+			ep = Episode{ID: id, Title: strings.TrimSpace(m[1])}
+			localOnly = true
 		}
 		if source == "" {
 			source = fmt.Sprintf("yt_%x", sha256.Sum256([]byte(norm(first(title, v.Snippet.ChannelTitle, id)))))
@@ -273,18 +317,13 @@ func (s *service) resolve(ctx context.Context, q match) []obj {
 	if e != nil {
 		return prior()
 	}
-	s.state.Shows[next.ID] = next
-	s.state.Updated[mode+next.ID+"/"+id] = time.Now()
-	raw, e := json.Marshal(s.state)
-	if e == nil {
-		e = atomicFile(s.file, raw)
+	if !localOnly {
+		s.state.Updated[mode+next.ID+"/"+id] = time.Now()
 	}
-	c = build(s.state.Shows)
-	if e != nil {
-		c.status = "Cannot save metadata cache"
+	c = s.storeShow(next)
+	if !localOnly {
+		delete(s.misses, miss)
 	}
-	s.current.Store(c)
-	delete(s.misses, miss)
 	key = keyFor(q, next, id)
 	old = next
 	return prior()
@@ -306,20 +345,41 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(obj{"series": len(c.children[""]), "warning": c.status, "mode": mode})
 	case "/tv/library/metadata/matches", "/library/metadata/matches":
+		start := time.Now()
 		if r.Method != "POST" {
+			log.Print("plex match rejected: expected POST")
 			w.WriteHeader(405)
 			return
 		}
 		var q match
 		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 2<<20)).Decode(&q) != nil {
+			log.Print("plex match rejected: invalid JSON")
 			http.Error(w, "invalid match", 400)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
+		_, source, videoID := hints(q)
+		log.Printf("plex match type=%d filename=%t guid=%t source=%q video=%q", q.Type, q.Filename != "", q.Guid != "", source, videoID)
 		rows := s.resolve(ctx, q)
+		log.Printf("plex result type=%d matches=%d elapsed=%s context=%v", q.Type, len(rows), time.Since(start).Round(time.Millisecond), ctx.Err())
 		s.current.Load().respond(w, rows, "Metadata", q.IncludeChildren == 1 || r.URL.Query().Get("includeChildren") == "1")
 	default:
 		c.ServeHTTP(w, r)
 	}
+}
+
+// Caller holds s.mu.
+func (s *service) storeShow(show Show) *catalog {
+	s.state.Shows[show.ID] = show
+	raw, e := json.Marshal(s.state)
+	if e == nil {
+		e = atomicFile(s.file, raw)
+	}
+	c := build(s.state.Shows)
+	if e != nil {
+		c.status = "Cannot save metadata cache"
+	}
+	s.current.Store(c)
+	return c
 }
